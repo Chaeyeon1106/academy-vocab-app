@@ -5,8 +5,8 @@ STYLE = """
 @page { size: A4; margin: 12mm; }
 * { box-sizing: border-box; }
 body { font-family: Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; margin: 0; color: #111; }
-.bar { position: sticky; top: 0; display: flex; gap: 16px; align-items: center; padding: 12px 24px; background: #17362f; color: #fff; }
-.bar button { font: inherit; font-weight: 700; padding: 8px 18px; border: 0; border-radius: 6px; background: #fff; color: #17362f; cursor: pointer; }
+.bar { position: sticky; top: 0; display: flex; gap: 16px; align-items: center; padding: 12px 24px; background: #2e2459; color: #fff; }
+.bar button { font: inherit; font-weight: 700; padding: 8px 18px; border: 0; border-radius: 6px; background: #fff; color: #2e2459; cursor: pointer; }
 .note { margin: 16px 24px; padding: 12px 16px; background: #fff4e0; border-radius: 6px; line-height: 1.6; }
 .sheet { padding: 24px; max-width: 210mm; margin: 0 auto; }
 .sheet + .sheet { break-before: page; }

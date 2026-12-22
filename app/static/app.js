@@ -11,7 +11,7 @@ const $ = (q, el = document) => el.querySelector(q);
 const $$ = (q, el = document) => [...el.querySelectorAll(q)];
 const WEEK = "월화수목금토일";
 
-const state = { me: null, data: null, day: null, cls: "", q: "", inactive: false, month: null, pick: null };
+const state = { me: null, data: null, day: null, cls: "", q: "", inactive: false, month: null, pick: null, sel: null, dirty: false };
 
 async function api(path, { method = "GET", json, form } = {}) {
   let res;
@@ -105,6 +105,15 @@ function viewLogin() {
 }
 
 // ---------- 뼈대 ----------
+const svg = (body, size = 22) => new Safe(`<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${body}</svg>`);
+const CHECK = svg('<path d="M5 12.500l4.500 4.500L19 7" stroke-width="3.400"/>', 16);
+const ICONS = {
+  today: svg('<rect x="4" y="5" width="16" height="16" rx="3"/><path d="M8 3v4M16 3v4M8.500 14l2.500 2.500 4.500-5"/>'),
+  students: svg('<circle cx="12" cy="8" r="4"/><path d="M4.500 21c.8-4.200 3.700-6 7.500-6s6.700 1.800 7.500 6"/>'),
+  books: svg('<path d="M12 6c-2-1.500-5-2-8-1.500V19c3-.5 6 0 8 1.500 2-1.500 5-2 8-1.500V4.500C17 4 14 4.500 12 6zM12 6v14"/>'),
+  records: svg('<path d="M5 20V11M12 20V4M19 20v-6"/>'),
+  settings: svg('<path d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle cx="16" cy="8" r="2.500"/><circle cx="8" cy="16" r="2.500"/>'),
+};
 const PAGES = { today: ["오늘", viewToday], students: ["학생", viewStudents], books: ["단어책", viewBooks], records: ["기록", viewRecords], settings: ["설정", viewSettings] };
 const page = () => PAGES[location.hash.slice(1)] ? location.hash.slice(1) : "today";
 async function start() {
@@ -119,17 +128,18 @@ async function start() {
   }
   state.day ||= state.data.today;
   state.month ||= state.data.today.slice(0, 7);
-  $("#app").innerHTML = html`<div class="shell"><nav class="side" aria-label="메뉴"><div class="brand">단어시험 관리</div>
-    ${Object.entries(PAGES).map(([k, [label]]) => html`<a href="#${k}">${label}</a>`)}
-    <div class="who"><span>${state.me.user.name}</span><button data-logout>로그아웃</button></div></nav>
+  $("#app").innerHTML = html`<div class="shell"><nav class="side" aria-label="메뉴">
+    ${Object.entries(PAGES).map(([k, [label]]) => html`<a href="#${k}">${ICONS[k]}${label}</a>`)}</nav>
     <main>${state.me.demo && html`<div class="demo">예시 데이터로 보는 데모예요. 바꾼 내용은 매일 초기화됩니다. 실제 학생 정보는 넣지 마세요.</div>`}<div id="view"></div></main></div>`;
-  $("[data-logout]").onclick = logout;
+  $$(".side a").forEach(a => a.onclick = e => { if (a.hash.slice(1) !== page() && !canLeave()) e.preventDefault(); });
   await render();
 }
-const logout = () => attempt(async () => { await api("/logout", { method: "POST" }); state.day = null; await start(); });
+const logout = () => attempt(async () => { await api("/logout", { method: "POST" }); state.day = state.sel = null; await start(); });
 let renderToken = 0;
 async function render() {
   const token = ++renderToken, key = page();
+  onKey = null;
+  if (key !== "today") { state.dirty = false; $("main").classList.remove("split"); }
   $$(".side a").forEach(a => a.hash.slice(1) === key ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   await attempt(() => PAGES[key][1]($("#view"), () => token === renderToken));
 }
@@ -153,118 +163,205 @@ function setupSteps() {
     [students.some(s => s.plan_start_date && s.plan_days_per_test && s.attend_days), "스케줄 설정", "등원 요일과 한 번에 볼 Day 수를 정하면 시험 범위가 자동으로 계산돼요.", "students"],
   ];
 }
-async function viewToday(el, alive) {
-  const steps = setupSteps();
-  if (!state.data.students.length || !state.data.books.length) {
-    const next = steps.findIndex(s => !s[0]);
-    el.innerHTML = html`<div class="head"><h1>시작하기</h1></div><div class="card"><div class="pad"><h2>세 단계만 하면 매일 시험 범위가 나와요</h2></div>
-      <ol class="steps">${steps.map(([done, t, d, to], i) => html`<li class="${done ? "done" : ""}"><b class="n">${done ? "✓" : i + 1}</b><div><h3>${t}</h3><p class="sub">${d}</p></div>
-      ${!done && html`<a class="btn ${i === next ? "primary" : ""}" href="#${to}">${t}</a>`}</li>`)}</ol></div>`;
-    return;
-  }
-  const { rows } = await api(`/day?on=${state.day}`);
-  if (!alive()) return;
-  const chips = classChips(render);
-  const shown = rows.filter(r => !state.cls || student(r.student_id)?.class_name === state.cls);
-  const here = shown.filter(r => r.present), todo = here.filter(r => r.session);
-  const done = todo.filter(r => isDone(r)).length;
-  const retests = here.reduce((n, r) => n + r.retests.length, 0);
-  const q = `on=${state.day}${state.cls ? `&class_name=${encodeURIComponent(state.cls)}` : ""}`;
-  el.innerHTML = html`<div class="head"><div class="row"><button class="btn small" data-move="-1" aria-label="이전 날">‹</button>
-      <h1>${korDay(state.day)}</h1><button class="btn small" data-move="1" aria-label="다음 날">›</button>
-      ${state.day !== state.data.today && html`<button class="btn small" data-today>오늘로</button>`}</div>
-    <div class="row">${here.some(r => r.session) && html`<a class="btn" target="_blank" href="/api/print?kind=test&${q}">시험지 인쇄</a>`}
-      ${retests > 0 && html`<a class="btn primary" target="_blank" href="/api/print?kind=retest&${q}">재시험지 인쇄 (${retests})</a>`}</div></div>
-    <div class="bar">${chips.markup}<p class="sub num">등원 ${here.length}명${shown.length > here.length ? `, 결석 ${shown.length - here.length}명` : ""} · 점수 입력 ${done}/${todo.length} · 재시험 ${retests}건</p></div>
-    <div class="card">${shown.length ? html`<table class="table"><thead><tr><th>학생</th><th>출석</th><th>시험 범위</th><th>재시험</th><th></th></tr></thead><tbody>${shown.map(todayRow)}</tbody></table>`
-      : html`<div class="empty"><h2>이날 등원하는 학생이 없어요</h2><p>학생의 등원 요일을 정하면 여기에 나타나요.</p><a class="btn" href="#students">학생 보기</a></div>`}</div>`;
-  chips.bind(el);
-  $$("[data-move]", el).forEach(b => b.onclick = () => { state.day = addDays(state.day, +b.dataset.move); render(); });
-  if ($("[data-today]", el)) $("[data-today]", el).onclick = () => { state.day = state.data.today; render(); };
-  $$("[data-att]", el).forEach(b => b.onclick = () => attempt(async () => {
-    b.disabled = true;
-    try { await api("/attendance", { method: "POST", json: { student_id: +b.dataset.att, date: state.day, present: b.getAttribute("aria-pressed") !== "true" } }); }
-    finally { b.disabled = false; }
-    await render();
-  }));
-  $$("[data-score]", el).forEach(b => b.onclick = () => attempt(() => scorePanel(rows.find(r => r.student_id === +b.dataset.score))));
-  $$("[data-student]", el).forEach(b => b.onclick = () => attempt(() => studentPanel(+b.dataset.student)));
+function viewSetup(el) {
+  const steps = setupSteps(), next = steps.findIndex(s => !s[0]);
+  el.innerHTML = html`<div class="head"><h1>시작하기</h1></div><div class="card"><div class="pad"><h2>세 단계만 하면 매일 시험 범위가 나와요</h2></div>
+    <ol class="steps">${steps.map(([done, t, d, to], i) => html`<li class="${done ? "done" : ""}"><b class="n">${done ? CHECK : i + 1}</b><div><h3>${t}</h3><p class="sub">${d}</p></div>
+    ${!done && html`<a class="btn ${i === next ? "primary" : ""}" href="#${to}">${t}</a>`}</li>`)}</ol></div>`;
 }
+/** 오늘 볼 정규 시험의 기록 */
 function sessionRecords(r) {
   const s = r.session;
   return s ? r.recorded.filter(e => !e.is_retest && e.exam_type === s.type && e.round === s.round && e.start_day >= s.start_day && e.end_day <= s.end_day) : [];
 }
-const isDone = r => new Set(sessionRecords(r).map(e => e.start_day)).size === r.session.end_day - r.session.start_day + 1;
-function todayRow(r) {
-  const s = student(r.student_id); if (!s) return "";
-  const e = r.session, recs = r.recorded.filter(x => !x.is_retest), again = r.recorded.filter(x => x.is_retest), failed = recs.filter(x => !x.passed).length;
-  return html`<tr class="day ${r.present ? "" : "absent"}"><td><button class="name" data-student="${s.id}">${s.name}</button> <span class="sub">${s.class_name}</span></td>
-    <td><button class="switch" data-att="${s.id}" aria-pressed="${String(r.present)}" aria-label="${s.name} 출석">${r.present ? "출석" : "결석"}</button></td>
-    <td class="range">${e ? html`<span class="name">${range(e)}</span> <span class="sub">${e.round}회독</span> ${e.type === "final_review" && html`<span class="tag warn">최종복습</span>`}
-        ${r.final_file_id && html`<a href="/api/files/${r.final_file_id}">시험지 파일</a>`}`
-      : r.present ? html`<span class="sub">${s.plan_start_date ? "예정된 시험 없음" : "스케줄 미설정"}</span>` : html`<span class="sub">다음 등원일로 미뤄져요</span>`}
-      ${recs.length > 0 && (failed ? html`<span class="tag bad">불합격 ${failed}</span>` : html`<span class="tag ok">모두 합격</span>`)}</td>
-    <td class="re">${r.retests.map(x => html`<span class="tag bad">${range(x)}${x.overdue ? " · 밀림" : ""}</span>`)}${again.map(x => html`<span class="tag ${x.passed ? "ok" : "bad"}">${range(x)} 재시험 ${x.passed ? "합격" : "불합격"}</span>`)}</td>
-    <td class="end">${r.present && html`<button class="btn small ${e && !isDone(r) ? "primary" : ""}" data-score="${s.id}">${recs.length ? "점수 수정" : "점수 입력"}</button>`}</td></tr>`;
+const isDone = r => !!r.session && new Set(sessionRecords(r).map(e => e.start_day)).size === r.session.end_day - r.session.start_day + 1;
+const needsInput = r => r.present && ((r.session && !isDone(r)) || r.retests.length > 0);
+
+/** 저장하지 않은 점수가 있으면 버려도 되는지 물어봅니다. */
+const canLeave = () => !state.dirty || confirm("저장하지 않은 점수가 있어요. 저장하지 않고 넘어갈까요?");
+addEventListener("beforeunload", e => { if (state.dirty) e.preventDefault(); });
+let onKey = null;  // 오늘 화면의 키보드 입력
+addEventListener("keydown", e => { if (onKey && !panel.open && !e.ctrlKey && !e.metaKey && !e.altKey) onKey(e); });
+
+async function viewToday(el, alive) {
+  const isSetup = !state.data.students.length || !state.data.books.length;
+  $("main").classList.toggle("split", !isSetup);
+  if (isSetup) return viewSetup(el);
+  const { rows } = await api(`/day?on=${state.day}`);
+  if (!alive()) return;
+  const chips = classChips(() => { if (canLeave()) render(); });
+  const shown = rows.filter(r => student(r.student_id) && (!state.cls || student(r.student_id).class_name === state.cls));
+  const here = shown.filter(r => r.present), todo = here.filter(r => r.session), done = todo.filter(isDone).length;
+  const retests = here.reduce((n, r) => n + r.retests.length, 0);
+  const cur = shown.find(r => r.student_id === state.sel) ?? shown.find(needsInput) ?? shown[0];
+  state.sel = cur?.student_id;
+  const q = `on=${state.day}${state.cls ? `&class_name=${encodeURIComponent(state.cls)}` : ""}`;
+  const groups = [...new Set(shown.map(r => student(r.student_id).class_name ?? ""))];
+  const scroll = $(".list", el)?.scrollTop ?? 0;
+  el.innerHTML = html`<aside>
+      <div class="date"><button class="icon" data-move="-1" aria-label="이전 날">‹</button><h1>${korDay(state.day)}</h1><button class="icon" data-move="1" aria-label="다음 날">›</button>
+        ${state.day !== state.data.today && html`<button class="btn small" data-today>오늘로</button>`}</div>
+      ${todo.length > 0 && html`<div class="done-bar"><div><i style="width:${done / todo.length * 100}%"></i></div>${todo.length}명 중 ${done}명 입력</div>`}
+      ${classes().length > 1 && chips.markup}
+      <div class="list">${groups.map(g => html`<h2>${g || "반 없음"}</h2>${shown.filter(r => (student(r.student_id).class_name ?? "") === g).map(r => listItem(r, r === cur))}`)}</div>
+      ${here.length > 0 && html`<div class="prints"><p class="sub">${state.cls || "전체"} 인쇄</p><div class="row">
+        ${todo.length > 0 && html`<a class="btn" target="_blank" href="/api/print?kind=test&${q}">시험지</a>`}
+        ${retests > 0 && html`<a class="btn" target="_blank" href="/api/print?kind=retest&${q}">재시험지 ${retests}건</a>`}</div></div>`}
+    </aside><section class="detail" data-detail tabindex="-1">${!cur && html`<div class="empty"><h2>이날 등원하는 학생이 없어요</h2><p>학생의 등원 요일을 정하면 여기에 나타나요.</p><a class="btn" href="#students">학생 보기</a></div>`}</section>`;
+  $(".list", el).scrollTop = scroll;
+  chips.bind(el);
+  const go = fn => () => { if (canLeave()) { fn(); render(); } };
+  $$("[data-move]", el).forEach(b => b.onclick = go(() => { state.day = addDays(state.day, +b.dataset.move); }));
+  if ($("[data-today]", el)) $("[data-today]", el).onclick = go(() => { state.day = state.data.today; });
+  $$("[data-sel]", el).forEach(b => b.onclick = go(() => { state.sel = +b.dataset.sel; }));
+  state.dirty = false;
+  if (cur) await viewScores($("[data-detail]", el), cur, shown, alive);
+}
+function listItem(r, on) {
+  const s = student(r.student_id), e = r.session;
+  const mark = !r.present ? "a" : isDone(r) ? (sessionRecords(r).every(x => x.passed) ? "ok" : "no") : e ? "w" : "a";
+  const label = { a: r.present ? "시험 없음" : "결석", ok: "합격", no: "재시험", w: "입력 전" }[mark];
+  return html`<button class="item ${r.present ? "" : "off"}" data-sel="${s.id}" ${on ? "aria-current=true" : ""}><span class="mark ${mark}" role="img" aria-label="${label}">${{ a: "–", ok: CHECK, no: "!", w: "" }[mark]}</span>
+    <span class="who-is"><b>${s.name}</b><small>${!r.present ? "결석, 다음 등원일로" : e ? `${range(e)}${e.type === "final_review" ? " 최종복습" : ""}` : s.plan_start_date ? "예정된 시험 없음" : "스케줄 미설정"}</small></span>
+    ${r.present && r.retests.length > 0 && html`<span class="tag bad">재시험 ${r.retests.length}</span>`}</button>`;
 }
 
-// ---------- 점수 입력 ----------
-async function scorePanel(r) {
-  const s = student(r.student_id), sess = r.session, bk = book(s.current_book_id);
-  const token = openPanel(`${s.name} 점수 입력`, html`<form class="stack">
-    ${r.retests.length > 0 && html`<section><h3>재시험</h3><table class="score"><thead>${scoreHead}</thead><tbody data-re></tbody></table></section>`}
-    <section class="stack"><h3>${sess?.type === "final_review" ? "최종복습" : "정규 시험"}${bk && html` <span class="sub">${bk.name}</span>`}</h3>
-      ${bk ? html`<div class="row"><label class="f" style="width:80px">회독<input type="number" name="round" min="1" value="${sess?.round ?? s.last_round ?? 1}"></label>
-        <label class="f" style="width:96px">시작 Day<input type="number" name="from" min="1" value="${sess?.start_day}"></label>
-        <label class="f" style="width:96px">끝 Day<input type="number" name="to" min="1" value="${sess?.end_day}"></label></div>
-        <p class="hint" data-hint></p><table class="score"><thead>${scoreHead}</thead><tbody data-reg></tbody></table>` : html`<p class="sub">배정된 단어책이 없어요. 학생 정보에서 단어책을 먼저 골라주세요.</p>`}</section>
-    <p class="hint">판정은 통과 기준으로 자동으로 정해지고, 눌러서 바꿀 수 있어요. 틀린 개수를 비운 줄은 저장하지 않아요.</p>
-    <p class="err" role="alert"></p><div class="actions"><button class="btn primary" type="submit">저장</button></div></form>`);
-  const form = $("form", panel);
-
-  function addRow(tbody, e, total, wrong, passed, cutoff) {
-    const tr = document.createElement("tr");
-    tr.exam = e;
-    tr.innerHTML = html`<td><b>${range(e)}</b></td><td><input type="number" min="1" value="${total}" aria-label="${range(e)} 문항 수"></td>
-      <td><input type="number" min="0" value="${wrong}" aria-label="${range(e)} 틀린 개수"></td><td><button type="button" class="verdict"></button></td>`;
-    const [t, w] = $$("input", tr), v = $(".verdict", tr);
-    const set = ok => { ok == null ? v.removeAttribute("aria-pressed") : v.setAttribute("aria-pressed", ok); v.textContent = ok == null ? "-" : ok ? "합격" : "재시험"; };
-    set(passed);
-    w.oninput = () => { set(w.value === "" ? null : +w.value <= (cutoff ?? 0)); };
-    v.onclick = () => set(v.getAttribute("aria-pressed") !== "true");
-    tr.read = () => t.value === "" ? null : w.value === "" ? "missing" : { ...e, total_questions: +t.value, wrong: +w.value, passed: v.getAttribute("aria-pressed") === "true" };
-    tbody.append(tr);
+/** 오른쪽 점수 입력. rows의 한 줄이 시험 하나입니다. */
+async function viewScores(el, r, shown, alive) {
+  const s = student(r.student_id), bk = book(s.current_book_id), sess = r.session;
+  const title = html`<div class="who-top"><div><h1>${s.name}</h1><p class="sub">${[s.class_name, bk?.name, sess && `${sess.round}회독`].filter(Boolean).join(", ")}</p></div>
+    <button class="btn" data-info>학생 정보</button><button class="btn" data-att>${r.present ? "결석 처리" : "출석으로 바꾸기"}</button>
+    ${r.present && r.retests.length > 0 && html`<a class="btn" target="_blank" href="/api/print?kind=retest&on=${state.day}&student_id=${s.id}">재시험지 인쇄</a>`}</div>`;
+  const bindTop = () => {
+    $("[data-info]", el).onclick = () => attempt(() => studentPanel(s.id));
+    $("[data-att]", el).onclick = () => canLeave() && attempt(async () => { await api("/attendance", { method: "POST", json: { student_id: s.id, date: state.day, present: !r.present } }); await render(); });
+  };
+  if (!r.present) {
+    el.innerHTML = html`${title}<div class="card empty"><h2>결석이에요</h2><p>오늘 볼 시험은 다음 등원일로 미뤄져요.</p></div>`;
+    return bindTop();
   }
-  for (const x of r.retests) addRow($("[data-re]", panel), { start_day: x.start_day, end_day: x.end_day, round_number: x.round, original_exam_id: x.id, exam_type: x.exam_type }, x.total, "", null, book(x.book_id)?.pass_cutoff);
+  const [history, words] = await Promise.all([
+    api(`/exams?student_id=${s.id}`),
+    sess && bk ? api(`/words?book_id=${bk.id}&start_day=${sess.start_day}&end_day=${sess.end_day}&round_number=${sess.round}`) : [],
+  ]);
+  if (!alive()) return;
 
-  let build = 0;
-  async function buildRegular() {
-    const mine = ++build, from = int(form.from.value), to = int(form.to.value), round = int(form.round.value) || 1;
-    const body = $("[data-reg]", panel), hint = $("[data-hint]", panel);
-    if (!from || !to || to < from || to - from > 60) { body.innerHTML = ""; hint.textContent = "시험 본 Day 범위를 넣어주세요."; return; }
-    const words = await api(`/words?book_id=${bk.id}&start_day=${from}&end_day=${to}&round_number=${round}`);
-    if (mine !== build || token !== panelToken) return;
-    body.innerHTML = "";
-    const type = sess && sess.type === "final_review" && from >= sess.start_day && to <= sess.end_day && round === sess.round ? "final_review" : "regular";
-    for (let d = from; d <= to; d++) {
-      const old = r.recorded.find(x => !x.is_retest && x.round === round && x.start_day === d && x.end_day === d && x.exam_type === type);
-      addRow(body, { start_day: d, end_day: d, round_number: round, exam_type: type }, old?.total ?? (words.filter(w => w.day === d).length || ""), old ? old.total - old.score : "", old?.passed, bk.pass_cutoff);
+  const rows = [];
+  const add = (exam, kind, bookId, total, old) => rows.push({ exam, kind, cutoff: book(bookId)?.pass_cutoff ?? 0, total: old?.total ?? total ?? null, wrong: old ? old.total - old.score : null, passed: old ? old.passed : null, changed: false, custom: false });
+  const retestExam = (x, id) => ({ start_day: x.start_day, end_day: x.end_day, round_number: x.round, exam_type: x.exam_type, original_exam_id: id });
+  for (const x of r.retests) add(retestExam(x, x.id), x.overdue ? "밀린 재시험" : "재시험", x.book_id, x.total);
+  for (const x of r.recorded) if (x.is_retest && x.original_exam_id) add(retestExam(x, x.original_exam_id), "재시험", x.book_id, x.total, x);
+  const regular = (day, round, type, list) => {
+    const old = r.recorded.find(x => !x.is_retest && x.book_id === bk.id && x.round === round && x.start_day === day && x.end_day === day && x.exam_type === type);
+    if (!rows.some(w => !w.exam.original_exam_id && w.exam.start_day === day && w.exam.round_number === round && w.exam.exam_type === type))
+      add({ start_day: day, end_day: day, round_number: round, exam_type: type }, type === "final_review" ? "최종복습" : "오늘 시험", bk.id, list.filter(w => w.day === day).length || null, old);
+  };
+  if (bk) {
+    if (sess) for (let d = sess.start_day; d <= sess.end_day; d++) regular(d, sess.round, sess.type, words);
+    for (const x of r.recorded) if (!x.is_retest && x.book_id === bk.id && x.start_day === x.end_day) regular(x.start_day, x.round, x.exam_type, []);
+  }
+
+  const at = shown.indexOf(r), order = [...shown.slice(at + 1), ...shown.slice(0, at)];
+  const next = order.find(needsInput), prev = shown[at - 1];
+  const cutoff = bk?.pass_cutoff;
+  el.innerHTML = html`${title}
+    <div class="bar"><p class="sub">${!bk ? "" : cutoff == null ? "통과 기준이 없는 책이라 하나라도 틀리면 재시험이에요. 판정을 눌러 바꿀 수 있어요." : html`<b>틀린 개수</b>를 누르거나 숫자 키로 넣으세요. ${cutoff}개까지 합격이에요.`}</p>
+      <div class="row">${r.final_file_id && html`<a class="btn small" href="/api/files/${r.final_file_id}">최종시험지 파일</a>`}${bk && html`<button class="btn small" data-more>다른 범위 추가</button>`}</div></div>
+    ${bk && html`<form class="card pad" data-extra hidden><div class="row"><label class="f">회독<input type="number" name="round" min="1" value="${sess?.round ?? s.last_round ?? 1}" required></label>
+      <label class="f">시작 Day<input type="number" name="from" min="1" required></label><label class="f">끝 Day<input type="number" name="to" min="1" required></label><button class="btn primary" type="submit">추가</button></div><p class="err" role="alert"></p></form>`}
+    <div class="card sheet" data-rows></div>
+    ${chart(history)}
+    <div class="foot"><button class="btn" data-prev ${prev ? "" : "disabled"}>이전 학생</button><button class="go" data-save>${next ? html`저장하고 다음 <span>${student(next.student_id).name}</span>` : "저장"}</button></div>`;
+  bindTop();
+  const box = $("[data-rows]", el);
+  let active = Math.max(0, rows.findIndex(w => w.wrong == null));
+
+  const set = (i, wrong) => {
+    const w = rows[i];
+    if (w.total && wrong > w.total) return toast(`${range(w.exam)}은 ${w.total}문항이에요.`);
+    Object.assign(w, { wrong, passed: wrong == null ? null : wrong <= w.cutoff, changed: true });
+    state.dirty = true;
+  };
+  const advance = i => { const n = rows.findIndex((w, k) => k > i && w.wrong == null); active = n < 0 ? i : n; draw(); follow(); };
+  const follow = () => $(".q.active", box)?.scrollIntoView({ block: "nearest" });
+  function draw(focus) {
+    if (!rows.length) {
+      box.innerHTML = html`<div class="empty"><h2>${bk ? "오늘 예정된 시험이 없어요" : "배정된 단어책이 없어요"}</h2><p>${bk ? "시험을 봤다면 '다른 범위 추가'로 Day를 넣어주세요." : "학생 정보에서 단어책을 골라주세요."}</p></div>`;
+      return;
     }
-    hint.textContent = !words.length ? "이 범위에 등록된 단어가 없어요. 문항 수를 직접 넣어주세요." : bk.pass_cutoff == null ? "통과 기준이 없는 책이라 하나라도 틀리면 재시험이 돼요. 판정을 눌러 바꿀 수 있어요." : `${bk.pass_cutoff}개까지 틀려도 합격이에요.`;
+    box.innerHTML = html`${rows.map((w, i) => {
+      const small = w.cutoff <= 5, lim = n => !w.total || n <= w.total;
+      const pass = small ? [...Array(w.cutoff + 1).keys()].filter(lim) : [], fail = small ? [1, 2, 3].map(n => w.cutoff + n).filter(lim) : [];
+      const typed = w.custom || !small || (w.wrong != null && w.wrong > w.cutoff + 3);
+      const btn = n => html`<button class="n" data-n="${n}" aria-pressed="${String(w.wrong === n)}">${n}</button>`;
+      return html`<div class="q ${i === active ? "active" : ""}" data-i="${i}"><div><h3>${range(w.exam)}</h3><small class="${w.exam.original_exam_id ? "x" : ""}">${w.kind}${w.exam.round_number !== (sess?.round ?? w.exam.round_number) ? ` ${w.exam.round_number}회독` : ""}</small></div>
+        <label class="tot"><input type="number" min="1" value="${w.total}" data-total aria-label="${range(w.exam)} 문항 수">문항</label>
+        <div class="pick">${pass.length > 0 && html`<div class="z g">${pass.map(btn)}</div>`}<div class="z r">${fail.map(btn)}${typed
+          ? html`<input type="number" min="0" data-typed value="${w.wrong}" aria-label="${range(w.exam)} 틀린 개수">` : html`<button class="n" data-dots aria-label="직접 입력">···</button>`}</div></div>
+        <button class="verdict ${w.passed == null ? "" : w.passed ? "ok" : "no"}" data-flip ${w.wrong == null ? "disabled" : ""} title="눌러서 판정 바꾸기">${w.wrong == null ? "입력 전" : w.passed ? "합격" : "재시험"}</button></div>`;
+    })}`;
+    $$(".q", box).forEach(q => {
+      const i = +q.dataset.i, w = rows[i];
+      $$("[data-n]", q).forEach(b => b.onclick = () => { set(i, +b.dataset.n); w.custom = false; advance(i); });
+      if ($("[data-dots]", q)) $("[data-dots]", q).onclick = () => { w.custom = true; active = i; draw("typed"); };
+      if ($("[data-typed]", q)) $("[data-typed]", q).onchange = e => { set(i, int(e.target.value)); draw(); };
+      $("[data-total]", q).onchange = e => { w.total = int(e.target.value); if (w.wrong != null) { w.changed = true; state.dirty = true; } draw(); };
+      $("[data-flip]", q).onclick = () => { w.passed = !w.passed; w.changed = true; state.dirty = true; draw(); };
+    });
+    if (focus) $(`[data-i="${active}"] [data-typed]`, box)?.focus();
   }
-  if (bk) { for (const n of ["round", "from", "to"]) form[n].oninput = () => attempt(buildRegular); await buildRegular(); }
-  $("[data-re] td:nth-child(3) input, [data-reg] td:nth-child(3) input", panel)?.focus();
-  onSubmit(form, async () => {
-    // 새로 입력하지 않은 재시험 줄은 건너뛰고, 정규 시험은 틀린 개수가 빈 줄이 있으면 알려줍니다.
-    const values = $$("tbody tr", form).map(tr => tr.read()).filter(Boolean);
-    const exams = values.filter(v => v !== "missing");
-    if (!exams.length) throw new Error("틀린 개수를 입력해주세요. 모두 맞았으면 0을 넣으면 돼요.");
-    await api("/exams", { method: "POST", json: { student_id: s.id, exam_date: state.day, exams } });
-    const left = values.length - exams.length;
-    closePanel(); toast(`${s.name} 점수를 저장했어요.${left ? ` 틀린 개수가 빈 ${left}줄은 저장하지 않았어요.` : ""}`); await reload();
-  });
+  draw();
+
+  let saving = false;
+  async function save() {
+    if (saving) return;
+    document.activeElement?.matches?.("[data-typed], [data-total]") && document.activeElement.blur();  // 입력 중이던 값 반영
+    const changed = rows.filter(w => w.changed && w.wrong != null);
+    const bad = changed.find(w => !w.total || w.wrong > w.total);
+    if (bad) return toast(`${range(bad.exam)}의 문항 수를 확인해주세요.`);
+    if (!changed.length && !next) return toast("새로 입력한 점수가 없어요.");
+    saving = true;
+    try {
+      if (changed.length) {
+        await api("/exams", { method: "POST", json: { student_id: s.id, exam_date: state.day, exams: changed.map(w => ({ ...w.exam, total_questions: w.total, wrong: w.wrong, passed: w.passed })) } });
+        toast(`${s.name} 점수를 저장했어요.`);
+      }
+      state.dirty = false;
+      if (next) state.sel = next.student_id;
+      await reload();
+    } catch (e) { toast(e.message); } finally { saving = false; }
+  }
+  $("[data-save]", el).onclick = save;
+  if (prev) $("[data-prev]", el).onclick = () => { if (canLeave()) { state.sel = prev.student_id; render(); } };
+  if (bk) {
+    const extra = $("[data-extra]", el);
+    $("[data-more]", el).onclick = () => { extra.hidden = !extra.hidden; if (!extra.hidden) extra.from.focus(); };
+    onSubmit(extra, async fd => {
+      const from = int(fd.get("from")), to = int(fd.get("to")), round = int(fd.get("round"));
+      if (to < from || to - from > 30) throw new Error("Day 범위를 다시 확인해주세요.");
+      const list = await api(`/words?book_id=${bk.id}&start_day=${from}&end_day=${to}&round_number=${round}`);
+      for (let d = from; d <= to; d++) regular(d, round, "regular", list);
+      extra.hidden = true; active = Math.max(0, rows.findIndex(w => w.wrong == null)); draw();
+    });
+  }
+  // 메뉴에 남은 포커스를 옮겨야 Enter가 저장으로 이어집니다.
+  if (document.activeElement === document.body || document.activeElement.closest(".side")) el.focus({ preventScroll: true });
+  onKey = e => {
+    if (e.key === "Enter" && !e.target.closest("form") && (!e.target.closest("button, a") || e.target.matches(".n"))) { e.preventDefault(); save(); return; }
+    if (e.target.matches("input, select, textarea") || !rows.length) return;
+    if (/^\d$/.test(e.key)) { el.focus({ preventScroll: true }); rows[active].custom = false; set(active, +e.key); advance(active); }
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); active = Math.min(rows.length - 1, Math.max(0, active + (e.key === "ArrowDown" ? 1 : -1))); draw(); follow(); }
+    else if (e.key === "Backspace" && rows[active].changed) { set(active, null); draw(); }
+  };
 }
-const scoreHead = html`<tr><th>범위</th><th>문항 수</th><th>틀린 개수</th><th>판정</th></tr>`;
+/** 최근 정규 시험의 틀린 개수 */
+function chart(history) {
+  const list = history.filter(e => !e.is_retest && e.score != null && e.total).sort((a, b) => a.exam_date.localeCompare(b.exam_date) || a.start_day - b.start_day).slice(-10);
+  if (list.length < 3) return "";
+  const top = Math.max(4, ...list.map(e => e.total - e.score));
+  return html`<section class="card hist"><header><h3>최근 시험에서 틀린 개수</h3><span class="sub">${list.length}번 중 ${list.filter(e => e.passed).length}번 합격</span></header>
+    <div class="bars">${list.map(e => html`<div class="${e.passed ? "" : "f"}" title="${korDay(e.exam_date)} ${range(e)}, ${e.total}문항"><b>${e.total - e.score}</b><i style="height:${4 + (e.total - e.score) / top * 52}px"></i><span>${range(e)}</span></div>`)}</div></section>`;
+}
 
 // ---------- 학생 ----------
 function viewStudents(el) {
@@ -287,8 +384,8 @@ function viewStudents(el) {
     }
     box.innerHTML = html`<table class="table"><thead><tr><th>학생</th><th>등원 요일</th><th>단어책</th><th>진도</th><th>남은 재시험</th></tr></thead><tbody>${shown.map(s => {
       const b = book(s.current_book_id);
-      return html`<tr><td class="full"><button class="name" data-id="${s.id}">${s.name}</button> <span class="sub">${s.class_name}</span> ${!s.is_active && html`<span class="tag">쉬는 중</span>`}</td>
-        <td data-l="등원">${s.attend_days ? [...s.attend_days].join(" ") : html`<span class="tag warn">미설정</span>`}</td><td>${b?.name ?? html`<span class="tag warn">미배정</span>`}</td>
+      return html`<tr><td><button class="name" data-id="${s.id}">${s.name}</button> <span class="sub">${s.class_name}</span> ${!s.is_active && html`<span class="tag">쉬는 중</span>`}</td>
+        <td>${s.attend_days ? [...s.attend_days].join(" ") : html`<span class="tag warn">미설정</span>`}</td><td>${b?.name ?? html`<span class="tag warn">미배정</span>`}</td>
         <td class="num">${s.last_day ? html`${s.last_round}회독 Day ${s.last_day}${b?.total_days && html`<div class="progress"><i style="width:${Math.min(100, s.last_day / b.total_days * 100)}%"></i></div>`}` : html`<span class="sub">기록 없음</span>`}</td>
         <td>${s.open_retests > 0 && html`<span class="tag bad">재시험 ${s.open_retests}건</span>`}</td></tr>`;
     })}</tbody></table>`;
