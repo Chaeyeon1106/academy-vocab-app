@@ -447,16 +447,16 @@ function viewBooks(el) {
       <div class="row"><button class="btn small" data-edit="${b.id}">수정</button><button class="btn small" data-file="${b.id}">최종시험지 올리기</button><button class="btn small ${b.words ? "" : "primary"}" data-words="${b.id}">단어 엑셀 올리기</button></div></div>
       ${files.some(f => f.book_id === b.id) && html`<div class="row">${files.filter(f => f.book_id === b.id).map(f => html`<span class="tag"><a href="/api/files/${f.id}">최종 Day ${f.start_day}~${f.end_day} (${f.version})</a>
         <button class="btn danger small" style="min-height:26px;padding:0 8px" data-fdel="${f.id}">삭제</button></span>`)}</div>`}</section>`)
-      : html`<label class="drop" data-drop><input type="file" accept=".xlsx"><h2>단어책 엑셀을 올려주세요</h2>
-        <p>여기를 눌러 파일을 고르거나, 파일을 끌어다 놓으세요.</p><span class="btn primary">엑셀 파일 고르기</span></label>
+      : html`<label class="drop" data-drop><input type="file" accept=".xlsx" multiple><h2>단어책 엑셀을 올려주세요</h2>
+        <p>여기를 눌러 파일을 고르거나, 파일을 끌어다 놓으세요. 여러 권을 한 번에 올려도 돼요.</p><span class="btn primary">엑셀 파일 고르기</span></label>
         <p class="sub" style="text-align:center">엑셀이 아직 없다면 <a href="/api/words/template">양식을 받아</a> 단어를 채운 뒤 올려주세요.</p>`}</div>`;
   $("[data-add]", el).onclick = () => newBookForm();
   const drop = $("[data-drop]", el);
   if (drop) {
     const input = $("input", drop), over = on => e => { e.preventDefault(); drop.classList.toggle("over", on); };
-    input.onchange = () => { if (input.files.length) newBookForm(input.files); input.value = ""; };
+    input.onchange = () => { if (input.files.length) addBooks([...input.files]); input.value = ""; };
     drop.ondragover = over(true); drop.ondragleave = over(false);
-    drop.ondrop = e => { over(false)(e); if (e.dataTransfer.files.length) newBookForm(e.dataTransfer.files); };
+    drop.ondrop = e => { over(false)(e); if (e.dataTransfer.files.length) addBooks([...e.dataTransfer.files]); };
   }
   $$("[data-edit]", el).forEach(b => b.onclick = () => bookForm(book(+b.dataset.edit)));
   $$("[data-words]", el).forEach(b => b.onclick = () => wordsForm(book(+b.dataset.words)));
@@ -464,14 +464,53 @@ function viewBooks(el) {
   $$("[data-fdel]", el).forEach(b => b.onclick = () => confirm("이 시험지 파일을 삭제할까요?") && attempt(async () => { await api(`/files/${b.dataset.fdel}`, { method: "DELETE" }); await reload(); }));
 }
 const wordsDone = r => `'${r.sheet}' 시트에서 단어 ${r.added}개를 추가했어요.${r.skipped ? ` 이미 있던 ${r.skipped}개는 건너뛰었어요.` : ""}`;
+const bookName = f => f.name.replace(/\.[^.]+$/, "").normalize("NFC").trim().slice(0, 60);
+const addBooks = files => files.length > 1 ? bulkForm(files) : newBookForm(files);
+// 여러 엑셀을 한 번에 올립니다. 파일 이름이 책 이름이 되고, 같은 이름의 책이 있으면 그 책에 단어를 더합니다.
+function bulkForm(files) {
+  const rows = files.filter(f => !f.name.startsWith("~$")).sort((a, b) => a.name.localeCompare(b.name, "ko", { numeric: true })).map(f => {
+    const name = bookName(f), old = state.data.books.find(b => b.name === name);
+    return { f, name, ok: /\.xlsx$/i.test(f.name), text: !/\.xlsx$/i.test(f.name) ? ".xlsx 파일이 아니라 건너뛰어요" : old ? "이미 있는 책이라 새 단어만 더해요" : "새 책" };
+  });
+  const todo = rows.filter(r => r.ok);
+  openPanel("단어책 한 번에 올리기", html`<div class="stack"><p class="sub">파일 이름이 책 이름이 돼요. 이름은 나중에 바꿀 수 있어요.</p><div data-rows></div>
+    <div class="actions"><button class="btn primary" data-go ${todo.length ? "" : "disabled"}>${todo.length}권 올리기</button></div></div>`);
+  const list = $("[data-rows]", panel), go = $("[data-go]", panel);
+  const draw = () => list.innerHTML = html`<table class="table"><tbody>${rows.map(r => html`<tr><td><b>${r.name}</b><br><span class="${r.bad ? "err" : "sub"}">${r.text}</span></td></tr>`)}</tbody></table>`;
+  draw();
+  go.onclick = async () => {
+    go.disabled = true;
+    let done = 0;
+    for (const [i, r] of todo.entries()) {
+      go.textContent = `올리는 중 ${i + 1}/${todo.length}`;
+      let made = null;
+      try {
+        const old = state.data.books.find(b => b.name === r.name);
+        if (!old) made = (await api("/books", { method: "POST", json: { name: r.name } })).id;
+        const form = new FormData();
+        form.append("file", r.f);
+        const res = await api(`/books/${old?.id ?? made}/words`, { method: "POST", form });
+        r.text = `완료: 단어 ${res.added}개${res.skipped ? `, 이미 있던 ${res.skipped}개는 건너뜀` : ""}, Day ${res.last_day}까지`;
+        done++;
+      } catch (e) {
+        if (made) await api(`/books/${made}`, { method: "DELETE" }).catch(() => {});
+        r.bad = true; r.text = `실패: ${e.message}`;
+      }
+      draw();
+    }
+    await reload();
+    toast(done === todo.length ? `${done}권을 모두 올렸어요.` : `${done}권을 올렸고, ${todo.length - done}권은 실패했어요.`);
+    go.disabled = false; go.textContent = "닫기"; go.onclick = closePanel;
+  };
+}
 // 엑셀과 책 이름을 한 번에 받아 책을 만듭니다.
 function newBookForm(files) {
-  openPanel("단어책 추가", html`<form class="stack"><label class="f">단어 엑셀 (.xlsx)<input type="file" name="file" accept=".xlsx"><small>Day 수와 통과 기준은 엑셀에서 읽어와요. 엑셀은 나중에 올려도 돼요.</small></label>
+  openPanel("단어책 추가", html`<form class="stack"><label class="f">단어 엑셀 (.xlsx)<input type="file" name="file" accept=".xlsx" multiple><small>여러 파일을 함께 고르면 한 번에 만들어요. Day 수와 통과 기준은 엑셀에서 읽어와요. 엑셀은 나중에 올려도 돼요.</small></label>
     <label class="f">책 이름<input name="name" maxlength="60" required></label><label class="f">출판사 (선택)<input name="publisher"></label>
     <p class="hint">엑셀이 아직 없다면 <a href="/api/words/template">양식 받기</a></p><p class="err" role="alert"></p><div class="actions"><button class="btn primary" type="submit">단어책 만들기</button></div></form>`);
   const file = $("[name=file]", panel), name = $("[name=name]", panel);
-  const fill = () => { if (file.files[0] && !name.value) name.value = file.files[0].name.replace(/\.[^.]+$/, "").normalize("NFC").slice(0, 60); };
-  file.onchange = fill;
+  const fill = () => { if (file.files[0] && !name.value) name.value = bookName(file.files[0]); };
+  file.onchange = () => file.files.length > 1 ? bulkForm([...file.files]) : fill();
   if (files) {
     const one = new DataTransfer();
     one.items.add(files[0]);
