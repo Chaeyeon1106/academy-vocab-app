@@ -3,7 +3,7 @@
 테이블 하나 = 클래스 하나, 컬럼 하나 = 속성 하나로 대응됩니다.
 """
 from sqlalchemy import (
-    Column, Integer, String, Boolean, Date, ForeignKey
+    Column, Integer, String, Boolean, Date, DateTime, ForeignKey, LargeBinary
 )
 from sqlalchemy.orm import relationship
 from .database import Base
@@ -107,3 +107,22 @@ class FinalReviewFile(Base):
     file_path = Column(String, nullable=False)
 
     book = relationship("Book")
+
+
+class FinalReviewBlob(Base):
+    """최종시험지 파일 내용. 서버 디스크는 재시작하면 지워지므로 DB에 보관합니다."""
+    __tablename__ = "final_review_blobs"
+
+    file_id = Column(Integer, ForeignKey("final_review_files.id"), primary_key=True)
+    content = Column(LargeBinary, nullable=False)
+
+
+class LoginSession(Base):
+    """로그인 상태. 쿠키에는 토큰 원문을, DB에는 해시만 저장합니다."""
+    __tablename__ = "login_sessions"
+
+    token_hash = Column(String, primary_key=True)
+    teacher_id = Column(Integer, ForeignKey("teachers.id"), nullable=False, index=True)
+    expires_at = Column(DateTime, nullable=False)
+
+    teacher = relationship("Teacher")

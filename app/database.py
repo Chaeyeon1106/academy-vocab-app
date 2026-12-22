@@ -1,21 +1,36 @@
 """
 DB 연결 설정.
-지금은 SQLite(파일 기반 DB)를 쓰고, 나중에 Railway/Render에 배포할 때
-DATABASE_URL 환경변수만 PostgreSQL 주소로 바꿔주면 코드 수정 없이 전환됩니다.
+
+- 로컬: 아무 설정이 없으면 SQLite 파일(vocab_app.db)을 씁니다.
+- 배포: DATABASE_URL 환경변수에 PostgreSQL 주소를 넣으면 그쪽에 저장합니다.
+- 데모: DEMO_MODE=1 이면 DATABASE_URL을 무시하고 임시 SQLite만 씁니다.
+        (데모는 데이터를 주기적으로 초기화하므로 실제 DB를 절대 건드리지 않게 합니다)
 """
 import os
+import tempfile
+
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, declarative_base
+from sqlalchemy.orm import declarative_base, sessionmaker
 
-# 로컬 개발 중에는 이 폴더에 vocab_app.db 라는 SQLite 파일이 생깁니다.
-DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./vocab_app.db")
+DEMO_MODE = os.environ.get("DEMO_MODE", "").lower() in {"1", "true", "yes"}
 
-# SQLite는 여러 스레드에서 접근할 때 이 옵션이 필요합니다. (PostgreSQL이면 자동 무시됨)
+
+def normalize_url(url: str) -> str:
+    """postgres:// 로 시작하는 주소도 psycopg 드라이버로 연결되게 바꿉니다."""
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix):]
+    return url
+
+
+if DEMO_MODE:
+    DATABASE_URL = "sqlite:///" + os.path.join(tempfile.mkdtemp(prefix="vocab-demo-"), "demo.db")
+else:
+    DATABASE_URL = normalize_url(os.environ.get("DATABASE_URL") or "sqlite:///./vocab_app.db")
+
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
-
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
+engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-
 Base = declarative_base()
 
 

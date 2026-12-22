@@ -1,164 +1,106 @@
-"""
-API가 주고받는 데이터의 '형식'을 정의합니다.
-- ...Create : 클라이언트가 새로 만들 때 보내는 데이터 (id 없음)
-- ...Out    : 서버가 응답으로 돌려주는 데이터 (id 포함)
-"""
+"""API가 받는 데이터의 형식과 검사 규칙."""
 from datetime import date
-from typing import Optional
-from pydantic import BaseModel, ConfigDict
+from typing import Annotated, Optional
+
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
+
+from .scheduling import KOREAN_WEEKDAYS
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+Password = Annotated[str, Field(min_length=8, max_length=200)]
+Positive = Annotated[int, Field(ge=1, le=9999)]
 
 
-# ---------- Teacher ----------
-class TeacherUpdate(BaseModel):
-    name: Optional[str] = None
-    username: Optional[str] = None
-    password: Optional[str] = None
-
-class TeacherCreate(BaseModel):
-    name: str
+class Login(BaseModel):
     username: str
     password: str
 
 
-class TeacherOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    id: int
-    name: str
-    username: str
+class TeacherCreate(BaseModel):
+    name: Name
+    username: Name
+    password: Password
 
 
-# ---------- Book ----------
-class BookCreate(BaseModel):
-    name: str
+class Setup(TeacherCreate):
+    setup_code: str = ""
+
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: Password
+
+
+class BookIn(BaseModel):
+    name: Name
     publisher: Optional[str] = None
+    total_days: Optional[Positive] = None
+    pass_cutoff: Optional[Annotated[int, Field(ge=0, le=999)]] = None
 
-class BookBulkCreate(BaseModel):
-    names: list[str]
-    publisher: Optional[str] = None
 
-class BookUpdate(BaseModel):
-    name: Optional[str] = None
-    publisher: Optional[str] = None
-
-class BookOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    id: int
-    name: str
-    publisher: Optional[str] = None
-    total_days: Optional[int] = None
-    pass_cutoff: Optional[int] = None
-
-# ---------- Student ----------
-class StudentCreate(BaseModel):
-    name: str
+class StudentFields(BaseModel):
     class_name: Optional[str] = None
     attend_days: Optional[str] = None
-    is_active: bool = True
     teacher_id: Optional[int] = None
     current_book_id: Optional[int] = None
-    plan_days_per_test: Optional[int] = None
-    plan_start_day: Optional[int] = None
-    plan_start_round: Optional[int] = None
+    plan_days_per_test: Optional[Positive] = None
+    plan_start_day: Optional[Positive] = None
+    plan_start_round: Optional[Positive] = None
     plan_start_date: Optional[date] = None
 
-class StudentBulkCreate(BaseModel):
-    names: list[str]
+    @field_validator("class_name")
+    @classmethod
+    def clean_class(cls, v):
+        return (v or "").strip() or None
 
-class StudentUpdate(BaseModel):
-    name: Optional[str] = None
-    class_name: Optional[str] = None
-    attend_days: Optional[str] = None
-    is_active: bool = True
-    teacher_id: Optional[int] = None
-    current_book_id: Optional[int] = None
-    plan_days_per_test: Optional[int] = None
-    plan_start_day: Optional[int] = None
-    plan_start_round: Optional[int] = None
-    plan_start_date: Optional[date] = None
-
-class StudentOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    id: int
-    name: str
-    class_name: Optional[str] = None
-    attend_days: Optional[str] = None
-    is_active: bool = True
-    teacher_id: Optional[int] = None
-    current_book_id: Optional[int] = None
-    plan_days_per_test: Optional[int] = None
-    plan_start_day: Optional[int] = None
-    plan_start_round: Optional[int] = None
-    plan_start_date: Optional[date] = None
-
-# ---------- Word ----------
-class WordCreate(BaseModel):
-    book_id: int
-    day_number: int
-    round_number: int = 1
-    word: str
-    meaning: Optional[str] = None
-    example: Optional[str] = None
+    @field_validator("attend_days")
+    @classmethod
+    def clean_days(cls, v):
+        return "".join(d for d in KOREAN_WEEKDAYS if d in (v or "")) or None
 
 
-class WordOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    id: int
-    book_id: int
-    day_number: int
-    round_number: int
-    word: str
-    meaning: Optional[str] = None
-    example: Optional[str] = None
+class StudentsCreate(StudentFields):
+    names: list[Name] = Field(min_length=1, max_length=100)
 
 
-# ---------- ExamRecord ----------
-class ExamRecordCreate(BaseModel):
-    student_id: int
-    book_id: int
-    round_number: int = 1
-    start_day: int
-    end_day: int
-    exam_date: date
-    score: Optional[int] = None
-    total_questions: Optional[int] = None
-    passed: Optional[bool] = None
-    is_retest: bool = False
-    original_exam_id: Optional[int] = None
-    exam_type: str = "regular"
-    used_file_id: Optional[int] = None
+class StudentUpdate(StudentFields):
+    name: Optional[Name] = None
+    is_active: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def no_null(self):
+        for field in ("name", "is_active"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} 값이 비어 있어요")
+        return self
 
 
-class ExamRecordOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    id: int
-    student_id: int
-    book_id: int
-    round_number: int
-    start_day: int
-    end_day: int
-    exam_date: date
-    score: Optional[int] = None
-    total_questions: Optional[int] = None
-    passed: Optional[bool] = None
-    is_retest: bool
-    original_exam_id: Optional[int] = None
-    exam_type: str = "regular"
-    used_file_id: Optional[int] = None
-
-
-# ---------- Attendance ----------
 class AttendanceSet(BaseModel):
     student_id: int
     date: date
     present: bool
 
 
-# ---------- FinalReviewFile ----------
-class FinalReviewFileOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    id: int
-    book_id: int
-    start_day: int
-    end_day: int
-    version_label: str
-    file_path: str
+class ExamIn(BaseModel):
+    round_number: Positive = 1
+    start_day: Positive
+    end_day: Positive
+    total_questions: Positive
+    wrong: Annotated[int, Field(ge=0)]
+    passed: bool
+    exam_type: str = Field("regular", pattern="^(regular|final_review)$")
+    original_exam_id: Optional[int] = None
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if self.end_day < self.start_day:
+            raise ValueError("끝 Day가 시작 Day보다 빨라요")
+        if self.wrong > self.total_questions:
+            raise ValueError("틀린 개수가 문항 수보다 많아요")
+        return self
+
+
+class ExamsSave(BaseModel):
+    student_id: int
+    exam_date: date
+    exams: list[ExamIn] = Field(min_length=1, max_length=100)
