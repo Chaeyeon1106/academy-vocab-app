@@ -28,7 +28,11 @@ if DEMO_MODE:
 else:
     DATABASE_URL = normalize_url(os.environ.get("DATABASE_URL") or "sqlite:///./vocab_app.db")
 
-connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+if DATABASE_URL.startswith("sqlite"):
+    connect_args = {"check_same_thread": False}
+else:
+    # 연결을 나눠 쓰는 주소(-pooler)에서도 안전하도록 준비된 쿼리를 쓰지 않습니다.
+    connect_args = {"prepare_threshold": None}
 engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()

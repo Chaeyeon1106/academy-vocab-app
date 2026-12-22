@@ -34,6 +34,16 @@ http://127.0.0.1:8000 을 열면 첫 계정을 만드는 화면이 나옵니다.
 
 실제 사용하는 사이트와 데모는 서로 다른 Render 서비스로 만드세요.
 
+| 설정 | 데모 | 실제 사용 |
+| --- | --- | --- |
+| Build Command | `pip install -r requirements.txt` | 같음 |
+| Start Command | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` | 같음 |
+| 환경변수 | `DEMO_MODE=1` | `DATABASE_URL`, `SETUP_CODE` |
+
+- Render 무료 PostgreSQL은 30일 뒤 만료되므로, 실제 사용에는 만료되지 않는 DB(예: Neon)를 쓰세요.
+- Render 무료 서비스는 15분 동안 접속이 없으면 잠들고, 다시 열 때 1분쯤 걸립니다.
+- 파이썬 버전은 `.python-version`으로 고정합니다.
+
 ## 시험 범위 규칙
 
 - 등원일마다 정한 Day 수만큼 나갑니다. 결석한 날은 세지 않고 다음 등원일로 밀립니다.
