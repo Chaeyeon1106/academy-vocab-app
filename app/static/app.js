@@ -158,7 +158,7 @@ function classChips(onPick) {
 function setupSteps() {
   const { books, students } = state.data;
   return [
-    [books.some(b => b.words), "단어책 등록", "책을 만들고 단어 엑셀을 올리면 문항 수와 통과 기준이 채워져요.", "books"],
+    [books.some(b => b.words), "단어책 등록", "단어책 엑셀을 올려주세요. Day 수와 통과 기준은 자동으로 채워져요.", "books"],
     [students.length > 0, "학생 추가", "이름을 여러 줄로 넣으면 한 반을 한 번에 등록할 수 있어요.", "students"],
     [students.some(s => s.plan_start_date && s.plan_days_per_test && s.attend_days), "스케줄 설정", "등원 요일과 한 번에 볼 Day 수를 정하면 시험 범위가 자동으로 계산돼요.", "students"],
   ];
@@ -447,26 +447,61 @@ function viewBooks(el) {
       <div class="row"><button class="btn small" data-edit="${b.id}">수정</button><button class="btn small" data-file="${b.id}">최종시험지 올리기</button><button class="btn small ${b.words ? "" : "primary"}" data-words="${b.id}">단어 엑셀 올리기</button></div></div>
       ${files.some(f => f.book_id === b.id) && html`<div class="row">${files.filter(f => f.book_id === b.id).map(f => html`<span class="tag"><a href="/api/files/${f.id}">최종 Day ${f.start_day}~${f.end_day} (${f.version})</a>
         <button class="btn danger small" style="min-height:26px;padding:0 8px" data-fdel="${f.id}">삭제</button></span>`)}</div>`}</section>`)
-      : html`<div class="card empty"><h2>등록한 단어책이 없어요</h2><p>책을 만든 다음 단어 엑셀을 올려주세요. 양식은 위에서 받을 수 있어요.</p></div>`}</div>`;
-  $("[data-add]", el).onclick = () => bookForm();
+      : html`<label class="drop" data-drop><input type="file" accept=".xlsx"><h2>단어책 엑셀을 올려주세요</h2>
+        <p>여기를 눌러 파일을 고르거나, 파일을 끌어다 놓으세요.</p><span class="btn primary">엑셀 파일 고르기</span></label>
+        <p class="sub" style="text-align:center">엑셀이 아직 없다면 <a href="/api/words/template">양식을 받아</a> 단어를 채운 뒤 올려주세요.</p>`}</div>`;
+  $("[data-add]", el).onclick = () => newBookForm();
+  const drop = $("[data-drop]", el);
+  if (drop) {
+    const input = $("input", drop), over = on => e => { e.preventDefault(); drop.classList.toggle("over", on); };
+    input.onchange = () => { if (input.files.length) newBookForm(input.files); input.value = ""; };
+    drop.ondragover = over(true); drop.ondragleave = over(false);
+    drop.ondrop = e => { over(false)(e); if (e.dataTransfer.files.length) newBookForm(e.dataTransfer.files); };
+  }
   $$("[data-edit]", el).forEach(b => b.onclick = () => bookForm(book(+b.dataset.edit)));
   $$("[data-words]", el).forEach(b => b.onclick = () => wordsForm(book(+b.dataset.words)));
   $$("[data-file]", el).forEach(b => b.onclick = () => fileForm(book(+b.dataset.file)));
   $$("[data-fdel]", el).forEach(b => b.onclick = () => confirm("이 시험지 파일을 삭제할까요?") && attempt(async () => { await api(`/files/${b.dataset.fdel}`, { method: "DELETE" }); await reload(); }));
 }
+const wordsDone = r => `'${r.sheet}' 시트에서 단어 ${r.added}개를 추가했어요.${r.skipped ? ` 이미 있던 ${r.skipped}개는 건너뛰었어요.` : ""}`;
+// 엑셀과 책 이름을 한 번에 받아 책을 만듭니다.
+function newBookForm(files) {
+  openPanel("단어책 추가", html`<form class="stack"><label class="f">단어 엑셀 (.xlsx)<input type="file" name="file" accept=".xlsx"><small>Day 수와 통과 기준은 엑셀에서 읽어와요. 엑셀은 나중에 올려도 돼요.</small></label>
+    <label class="f">책 이름<input name="name" maxlength="60" required></label><label class="f">출판사 (선택)<input name="publisher"></label>
+    <p class="hint">엑셀이 아직 없다면 <a href="/api/words/template">양식 받기</a></p><p class="err" role="alert"></p><div class="actions"><button class="btn primary" type="submit">단어책 만들기</button></div></form>`);
+  const file = $("[name=file]", panel), name = $("[name=name]", panel);
+  const fill = () => { if (file.files[0] && !name.value) name.value = file.files[0].name.replace(/\.[^.]+$/, "").normalize("NFC").slice(0, 60); };
+  file.onchange = fill;
+  if (files) {
+    const one = new DataTransfer();
+    one.items.add(files[0]);
+    file.files = one.files;
+    fill();
+  }
+  onSubmit($("form", panel), async fd => {
+    const { id } = await api("/books", { method: "POST", json: { name: fd.get("name"), publisher: fd.get("publisher").trim() || null } });
+    let done = "단어책을 만들었어요.";
+    if (fd.get("file")?.size) {
+      const form = new FormData();
+      form.append("file", fd.get("file"));
+      try { done = wordsDone(await api(`/books/${id}/words`, { method: "POST", form })); }
+      catch (e) { await api(`/books/${id}`, { method: "DELETE" }); throw e; } // 엑셀을 못 읽으면 빈 책을 남기지 않습니다.
+    }
+    closePanel(); toast(done); await reload();
+  });
+}
 function bookForm(b) {
-  openPanel(b ? "단어책 수정" : "단어책 추가", html`<form class="stack"><div class="grid"><label class="f wide">책 이름<input name="name" maxlength="60" value="${b?.name}" required></label>
-    <label class="f wide">출판사 <input name="publisher" value="${b?.publisher}"></label>
-    <label class="f">총 Day 수<input type="number" name="total_days" min="1" value="${b?.total_days}"><small>엑셀을 올리면 채워져요</small></label>
-    <label class="f">틀려도 되는 개수<input type="number" name="pass_cutoff" min="0" value="${b?.pass_cutoff}"><small>Day 하나 기준</small></label></div>
-    <p class="err" role="alert"></p><div class="actions">${b && html`<button type="button" class="btn danger" data-del>삭제</button>`}<button class="btn primary" type="submit">저장</button></div></form>`);
+  openPanel("단어책 수정", html`<form class="stack"><div class="grid"><label class="f wide">책 이름<input name="name" maxlength="60" value="${b.name}" required></label>
+    <label class="f wide">출판사 <input name="publisher" value="${b.publisher}"></label>
+    <label class="f">총 Day 수<input type="number" name="total_days" min="1" value="${b.total_days}"><small>엑셀을 올리면 채워져요</small></label>
+    <label class="f">틀려도 되는 개수<input type="number" name="pass_cutoff" min="0" value="${b.pass_cutoff}"><small>Day 하나 기준</small></label></div>
+    <p class="err" role="alert"></p><div class="actions"><button type="button" class="btn danger" data-del>삭제</button><button class="btn primary" type="submit">저장</button></div></form>`);
   onSubmit($("form", panel), async fd => {
     const json = { name: fd.get("name"), publisher: fd.get("publisher").trim() || null, total_days: int(fd.get("total_days")), pass_cutoff: int(fd.get("pass_cutoff")) };
-    const res = await api(b ? `/books/${b.id}` : "/books", { method: b ? "PUT" : "POST", json });
-    await reload();
-    if (b) { closePanel(); toast("저장했어요."); } else wordsForm(book(res.id));
+    await api(`/books/${b.id}`, { method: "PUT", json });
+    await reload(); closePanel(); toast("저장했어요.");
   });
-  if (b) $("[data-del]", panel).onclick = () => confirm(`'${b.name}' 책과 단어를 모두 삭제할까요?`) && attempt(async () => { await api(`/books/${b.id}`, { method: "DELETE" }); closePanel(); toast("삭제했어요."); await reload(); });
+  $("[data-del]", panel).onclick = () => confirm(`'${b.name}' 책과 단어를 모두 삭제할까요?`) && attempt(async () => { await api(`/books/${b.id}`, { method: "DELETE" }); closePanel(); toast("삭제했어요."); await reload(); });
 }
 function wordsForm(b) {
   openPanel(`${b.name} 단어 올리기`, html`<form class="stack"><label class="f">엑셀 파일 (.xlsx)<input type="file" name="file" accept=".xlsx" required></label>
@@ -474,7 +509,7 @@ function wordsForm(b) {
     <p class="hint">다시 올려도 이미 있는 단어는 중복되지 않아요. <a href="/api/words/template">양식 받기</a></p><p class="err" role="alert"></p><div class="actions"><button class="btn primary" type="submit">올리기</button></div></form>`);
   onSubmit($("form", panel), async form => {
     const r = await api(`/books/${b.id}/words`, { method: "POST", form });
-    closePanel(); toast(`'${r.sheet}' 시트에서 단어 ${r.added}개를 추가했어요.${r.skipped ? ` 이미 있던 ${r.skipped}개는 건너뛰었어요.` : ""}`); await reload();
+    closePanel(); toast(wordsDone(r)); await reload();
   });
 }
 function fileForm(b) {
